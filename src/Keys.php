@@ -19,7 +19,7 @@ final class Keys
         'global' => 'Général',
         'tree'   => 'Arborescence',
         'editor' => 'Éditeur',
-        'list'   => 'Recherche et rétroliens',
+        'list'   => 'Recherche, liens et rétroliens',
     ];
 
     /** id => [contexte, libellé, touches par défaut] */
@@ -89,7 +89,7 @@ final class Keys
         'ed.redo'         => ['editor', 'Rétablir', ['C-Y', 'C-S-Z']],
         'ed.save'         => ['editor', 'Enregistrer', ['C-S']],
         'ed.followLink'   => ['editor', 'Ouvrir le lien [[...]] sous le curseur', ['C-O']],
-        'ed.backlinks'    => ['editor', 'Rétroliens (notes qui pointent ici)', ['C-B']],
+        'ed.backlinks'    => ['editor', 'Liens de la note et rétroliens', ['C-B']],
         'ed.toggleWrap'   => ['editor', 'Retour à la ligne auto (oui/non)', ['A-Z']],
         'ed.close'        => ['editor', 'Fermer / revenir à la note parente', ['ESC']],
 

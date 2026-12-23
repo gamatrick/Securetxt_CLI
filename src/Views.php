@@ -168,6 +168,8 @@ final class TreeView implements View
     private ?string $want = null;
     /** Au lancement de l'application, tous les dossiers sont fermés. */
     private bool $firstBuild = true;
+    /** @var array<string,bool> notes affichées à la racine de leur dossier au dernier calcul (garde l'arborescence stable quand une boucle apparaît) */
+    private array $prevRoots = [];
 
     public function __construct(private App $app)
     {
@@ -288,6 +290,9 @@ final class TreeView implements View
         $chain = [$id];
         $seen = [$id => true];
         for ($cur = $id; ; ) {
+            if (isset($this->prevRoots[$cur])) {
+                break; // note affichée à la racine de son dossier (cas d'une boucle) : on ne remonte pas plus haut
+            }
             $folder = Vault::parent((string) $v->path($cur));
             $next = null;
             foreach ($this->sortByName($this->parents[$cur] ?? []) as $p) {
@@ -382,6 +387,12 @@ final class TreeView implements View
         foreach ($byFolder as $folder => $ids) {
             $rootsBy[(string) $folder] = $this->rootsOf($ids);
         }
+        $this->prevRoots = [];
+        foreach ($rootsBy as $ids) {
+            foreach ($ids as $id) {
+                $this->prevRoots[$id] = true;
+            }
+        }
         $this->rows = [];
         $this->walk('', 0, $subBy, $rootsBy);
     }
@@ -422,7 +433,26 @@ final class TreeView implements View
         foreach ($roots as $r) {
             $visit($r);
         }
-        foreach ($this->sortByName($ids) as $id) {
+        // Notes prises dans une boucle (aucune n'est racine) : on en garde une visible. On préfère celle qui était
+        // déjà à la racine, puis celle qui a le plus d'enfants dans ce dossier, puis l'ordre alphabétique. Ainsi,
+        // si B pointe vers A alors que A était déjà le parent de B, A reste en haut et B est seulement marquée ↺.
+        $kidsIn = function (string $id) use ($in): int {
+            $n = 0;
+            foreach ($this->children[$id] ?? [] as $k) {
+                if (isset($in[$k])) {
+                    $n++;
+                }
+            }
+            return $n;
+        };
+        $rest = [];
+        foreach ($this->sortByName($ids) as $i => $id) {
+            if (!isset($seen[$id])) {
+                $rest[] = [isset($this->prevRoots[$id]) ? 0 : 1, -$kidsIn($id), $i, $id];
+            }
+        }
+        sort($rest);
+        foreach ($rest as [, , , $id]) {
             if (!isset($seen[$id])) {
                 $roots[] = $id;
                 $visit($id);
@@ -449,7 +479,16 @@ final class TreeView implements View
     private function emitNote(string $id, int $x, bool $branch, string $chain, array $ancestors, bool $cycle): void
     {
         $path = (string) $this->app->vault->path($id);
-        $kids = $cycle ? [] : ($this->children[$id] ?? []);
+        // Un lien qui remonte vers une note déjà au-dessus dans la branche ferme une boucle : on ne la redessine pas
+        // en dessous, la note courante est simplement marquée ↺ (ses autres enfants restent affichés).
+        $kids = [];
+        foreach ($cycle ? [] : ($this->children[$id] ?? []) as $k) {
+            if (isset($ancestors[$k])) {
+                $cycle = true;
+            } else {
+                $kids[] = $k;
+            }
+        }
         $open = $kids && !empty($this->expanded[$chain]);
         $name = Vault::base($path);
         if ($branch) {
@@ -468,7 +507,7 @@ final class TreeView implements View
         }
         $nameCol = $mx + ($branch ? 2 : 4);
         foreach ($kids as $k) {
-            $this->emitNote($k, $nameCol + 2, true, $chain . '>' . $k, $ancestors + [$k => true], isset($ancestors[$k]));
+            $this->emitNote($k, $nameCol + 2, true, $chain . '>' . $k, $ancestors + [$k => true], false);
         }
     }
 
@@ -937,7 +976,7 @@ final class TreeView implements View
 }
 
 // =====================================================================
-//  Liste de résultats : recherche globale ou rétroliens
+//  Liste de résultats : recherche globale, ou liens et rétroliens d'une note
 // =====================================================================
 final class ListView implements View
 {
@@ -1020,13 +1059,26 @@ final class ListView implements View
         }
     }
 
+    /**
+     * Page des liens d'une note (Ctrl+B), en deux parties :
+     *  1. les liens écrits dans la note, dans l'ordre où ils apparaissent : cette note → enfant ;
+     *  2. les rétroliens, les notes qui pointent vers elle : parent → cette note.
+     * Une boucle (directe A → B → A, ou plus longue A → B → C → A) est marquée ↺ avec son chemin.
+     * Lignes : [id, chemin, ligne, colonne, texte, longueur, sorte, note liée, boucle]
+     * sorte : 'head' (titre de partie), 'out' (lien sortant), 'in' (rétrolien).
+     */
     private function backlinks(): void
     {
+        $v = $this->app->vault;
+        $cur = (string) $this->target;
+        $curPath = (string) $v->path($cur);
+        // graphe parent → enfants de tout le coffre (mêmes règles que l'arborescence : ni images, ni lien vers soi)
+        $kids = [];
+        $lines = [];
         foreach ($this->sortedNotes() as $id => $p) {
-            if ($id === $this->target) {
-                continue;
-            }
-            $content = $this->app->vault->read($id);
+            $id = (string) $id;
+            $content = $v->read($id);
+            $kids[$id] = [];
             if (strpos($content, '[[') === false) {
                 continue;
             }
@@ -1036,30 +1088,164 @@ final class ListView implements View
                     continue;
                 }
                 foreach ($m[1] as $i => [$t]) {
-                    if ($this->app->resolve($t, $folder) === $this->target) {
-                        $col = mb_strlen(substr($line, 0, $m[0][$i][1]));
-                        $this->results[] = [$id, $p, $ln, $col, $line, mb_strlen($m[0][$i][0])];
-                        break;
+                    if (strncmp(ltrim($t), 'img:', 4) === 0) {
+                        continue;
                     }
+                    $k = $this->app->resolve($t, $folder);
+                    if ($k !== null && $k !== $id) {
+                        $kids[$id][$k] = true;
+                    }
+                    $lines[$id][] = [$ln, mb_strlen(substr($line, 0, $m[0][$i][1])), $line, mb_strlen($m[0][$i][0]), $k];
                 }
             }
         }
+        $kids = array_map(fn ($a) => array_map('strval', array_keys($a)), $kids);
+
+        // 1. liens de la note, dans l'ordre de la page
+        $out = $lines[$cur] ?? [];
+        $this->results[] = ['', '', -3, 0, 'Liens dans cette note (dans l\'ordre de la page)', 0, 'head', null, null];
+        foreach ($out as [$ln, $col, $line, $len, $k]) {
+            $loop = ($k === null || $k === $cur) ? null : $this->pathBetween($kids, (string) $k, $cur);
+            $this->results[] = [$cur, $curPath, $ln, $col, $line, $len, 'out', $k, $loop ? array_merge([$cur], $loop) : null];
+        }
+        if (!$out) {
+            $this->results[] = ['', '', -3, 0, '  aucun lien', 0, 'none', null, null];
+        }
+        // 2. rétroliens
+        $this->results[] = ['', '', -3, 0, 'Notes qui pointent vers cette note', 0, 'head', null, null];
+        $n = 0;
+        foreach ($this->sortedNotes() as $id => $p) {
+            $id = (string) $id;
+            if ($id === $cur) {
+                continue;
+            }
+            foreach ($lines[$id] ?? [] as [$ln, $col, $line, $len, $k]) {
+                if ($k === $cur) {
+                    $loop = $this->pathBetween($kids, $cur, $id);
+                    $this->results[] = [$id, $p, $ln, $col, $line, $len, 'in', $id, $loop ? array_merge([$id], $loop) : null];
+                    $n++;
+                    break; // une ligne par note qui pointe ici
+                }
+            }
+        }
+        if ($n === 0) {
+            $this->results[] = ['', '', -3, 0, '  aucune note ne pointe ici', 0, 'none', null, null];
+        }
+        $this->links = [count($out), $n];
+        $this->sel = $this->step(0, 1);
+    }
+
+    /** @var array{0:int,1:int} nombre de liens sortants et de rétroliens */
+    private array $links = [0, 0];
+
+    /**
+     * Plus court chemin $from → … → $to en suivant les liens (enfants), ou null.
+     * @param array<string,list<string>> $kids @return list<string>|null ids, de $from à $to inclus
+     */
+    private function pathBetween(array $kids, string $from, string $to): ?array
+    {
+        $prev = [$from => null];
+        $queue = [$from];
+        while ($queue) {
+            $n = array_shift($queue);
+            foreach ($kids[$n] ?? [] as $k) {
+                if (array_key_exists($k, $prev)) {
+                    continue;
+                }
+                $prev[$k] = $n;
+                if ($k === $to) {
+                    $path = [$k];
+                    for ($p = $n; $p !== null; $p = $prev[$p]) {
+                        array_unshift($path, $p);
+                    }
+                    return $path;
+                }
+                $queue[] = $k;
+            }
+        }
+        return null;
+    }
+
+    /** Première ligne choisissable à partir de $i dans le sens $dir (les titres de partie sont sautés). */
+    private function step(int $i, int $dir): int
+    {
+        $n = count($this->results);
+        for ($j = $i; $j >= 0 && $j < $n; $j += $dir) {
+            if ($this->results[$j][2] !== -3) {
+                return $j;
+            }
+        }
+        return $this->sel;
+    }
+
+    /** Nom court d'une note : son nom, avec son dossier s'il diffère de celui de la note ouverte. */
+    private function short(string $id): string
+    {
+        $v = $this->app->vault;
+        $p = (string) $v->path($id);
+        return Vault::parent($p) === Vault::parent((string) $v->path((string) $this->target)) ? Vault::base($p) : $p;
+    }
+
+    private function linkRow(int $w, array $r, bool $selected): string
+    {
+        $c = T::$c;
+        [, , $ln, $col, $text, $mlen, $kind, $other, $loop] = $r;
+        if ($ln === -3) {
+            $row = new Row($w, $c['text']);
+            return $row->add(' ')->add($text, $kind === 'head' ? $c['heading'] : $c['dim'])->done();
+        }
+        $row = new Row($w, $selected ? $c['sel'] : $c['text']);
+        // couleur d'un élément du thème, sans le soulignement (flèches et boucles ne sont pas des liens cliquables)
+        $s = fn (string $style) => $selected ? null
+            : (in_array($style, ['link', 'linkMissing'], true) ? T::sgr([T::$raw[$style][0], T::$raw['text'][1], true, false]) : $c[$style]);
+        $me = Vault::base((string) $this->app->vault->path((string) $this->target));
+        $row->add('   ');
+        if ($kind === 'out') {
+            $row->add($me, $s('dim'))->add(' → ', $s('link'));
+            if ($other === null) {
+                $inner = mb_substr($text, $col + 2, $mlen - 4);
+                $row->add($inner, $s('linkMissing'))->add('  (note à créer)', $s('dim'));
+            } else {
+                $row->add($this->short($other), $s('folder'))->add('  enfant', $s('dim'));
+            }
+        } else {
+            $row->add($this->short((string) $other), $s('folder'))->add(' → ', $s('link'))->add($me, $s('dim'))
+                ->add('  parent', $s('dim'));
+        }
+        if ($loop) {
+            $row->add('   ↺ boucle : ', $s('linkMissing'))
+                ->add(implode(' → ', array_map(fn ($id) => $this->short($id), $loop)), $s('linkMissing'));
+        }
+        $row->add('   :' . ($ln + 1) . '  ', $s('dim'));
+        $lead = mb_strlen($text) - mb_strlen(ltrim($text));
+        $room = $w - $row->used();
+        $start = $lead;
+        if ($col - $start > intdiv($room, 2)) {
+            $start = max($lead, $col - intdiv($room, 3));
+            $row->add('…', $s('dim'));
+        }
+        $row->add(mb_substr($text, $start, $col - $start), $s('dim'));
+        $row->add(mb_substr($text, $col, $mlen), $selected ? null : $c['match']);
+        $row->add(mb_substr($text, $col + $mlen), $s('dim'));
+        return $row->done();
     }
 
     public function render(int $w, int $h): array
     {
         $c = T::$c;
         $search = $this->mode === 'search';
-        $count = count($this->results) . ($search && count($this->results) >= self::MAX ? '+' : '') . ' résultat(s) ';
+        $count = $search
+            ? count($this->results) . (count($this->results) >= self::MAX ? '+' : '') . ' résultat(s) '
+            : $this->links[0] . ' lien(s) · ' . $this->links[1] . ' rétrolien(s) ';
         $out = [$this->app->header(
-            $search ? ' RECHERCHE DANS TOUT LE COFFRE' : ' RÉTROLIENS → ' . $this->app->vault->path((string) $this->target),
+            $search ? ' RECHERCHE DANS TOUT LE COFFRE' : ' LIENS → ' . $this->app->vault->path((string) $this->target),
             $count
         )];
         $input = new Row($w, $search ? $c['input'] : $c['text']);
         if ($search) {
             $input->add(' > ', $c['inputLabel'])->add($this->query);
         } else {
-            $input->add(' Notes qui contiennent un lien vers cette note :', $c['dim']);
+            $input->add(' A → B : A contient un lien vers B (B est l\'enfant de A)    ↺ boucle : le chemin revient à son départ', $c['dim']);
         }
         $out[] = $input->done();
 
@@ -1084,7 +1270,7 @@ final class ListView implements View
                 $out[] = $row->done();
                 continue;
             }
-            $out[] = $this->resultRow($w, $r, $idx === $this->sel);
+            $out[] = $search ? $this->resultRow($w, $r, $idx === $this->sel) : $this->linkRow($w, $r, $idx === $this->sel);
         }
         $out[] = $this->app->footer([['key:DOWN', 'Choisir'], ['list.open', 'Ouvrir'], ['list.back', 'Retour']]);
         $cursor = $search ? [min($w - 1, 3 + mb_strlen($this->query)), 1] : null;
@@ -1133,10 +1319,10 @@ final class ListView implements View
         $n = count($this->results);
         $page = max(1, $this->bodyH - 1);
         switch ($k) {
-            case 'UP': $this->sel = max(0, $this->sel - 1); return;
-            case 'DOWN': $this->sel = max(0, min($n - 1, $this->sel + 1)); return;
-            case 'PGUP': $this->sel = max(0, $this->sel - $page); return;
-            case 'PGDN': $this->sel = max(0, min($n - 1, $this->sel + $page)); return;
+            case 'UP': $this->sel = max(0, $this->sel - 1); $this->skip(-1); return;
+            case 'DOWN': $this->sel = max(0, min($n - 1, $this->sel + 1)); $this->skip(1); return;
+            case 'PGUP': $this->sel = max(0, $this->sel - $page); $this->skip(-1); return;
+            case 'PGDN': $this->sel = max(0, min($n - 1, $this->sel + $page)); $this->skip(1); return;
             case 'BACKSPACE':
             case 'C-BACKSPACE':
                 if ($this->mode === 'search' && $this->query !== '') {
@@ -1163,11 +1349,28 @@ final class ListView implements View
         $this->search();
     }
 
+    /** Page des liens : la sélection ne s'arrête pas sur un titre de partie. */
+    private function skip(int $dir): void
+    {
+        if ($this->mode === 'search' || ($this->results[$this->sel][2] ?? 0) !== -3) {
+            return;
+        }
+        $j = $this->step($this->sel, $dir);
+        $this->sel = $j !== $this->sel ? $j : $this->step($this->sel, -$dir);
+    }
+
     public function perform(string $a): void
     {
         if ($a === 'list.back') {
             $this->app->view = $this->back;
         } elseif ($a === 'list.open' && ($r = $this->results[$this->sel] ?? null)) {
+            if ($r[2] === -3) {
+                return;
+            }
+            if (($r[6] ?? '') === 'out' && $r[7] !== null) {
+                $this->app->openFromList($this->back, (string) $r[7], 0, 0); // ouvre la note enfant
+                return;
+            }
             if ($r[2] === -2) {
                 $this->app->openFolderFromList($this->back, $r[1]);
                 return;
@@ -1184,7 +1387,7 @@ final class ListView implements View
             return;
         }
         $idx = $this->top + $y - 2;
-        if ($kind !== 'press' || $y < 2 || !isset($this->results[$idx])) {
+        if ($kind !== 'press' || $y < 2 || !isset($this->results[$idx]) || $this->results[$idx][2] === -3) {
             return;
         }
         $this->sel = $idx;
@@ -1244,7 +1447,7 @@ La barre du bas rappelle la touche quand la note sélectionnée a des enfants.
 
 ## Raccourcis
   Ctrl+S  enregistrer            Ctrl+F  chercher partout
-  Ctrl+O  ouvrir le lien         Ctrl+B  rétroliens
+  Ctrl+O  ouvrir le lien         Ctrl+B  liens et rétroliens
   Ctrl+Z  annuler                Ctrl+Y  rétablir
   Ctrl+C  copier                 Ctrl+X  couper
   Ctrl+V  coller                 Ctrl+A  tout sélectionner

@@ -2,6 +2,16 @@
 
 Les nouveautés de chaque version.
 
+## [0.4.2] — 2026-12-23
+
+- Arborescence : quand deux notes forment une boucle (A pointe vers B qui pointe vers A), l'arborescence ne s'inverse plus. La note qui était en haut y reste, et seule la note qui crée la boucle est marquée ↺, sans redessiner la note parente en dessous. Le chemin affiché par la recherche et les rétroliens suit.
+- Ctrl+B ouvre maintenant la page « Liens » de la note, en deux parties :
+  - les liens écrits dans la note, dans l'ordre où ils apparaissent (« note → enfant »), y compris les liens vers une note à créer ;
+  - les notes qui pointent vers elle (« parent → note »).
+- Les boucles, directes (A → B → A) ou passant par plusieurs notes (A → B → C → A), sont marquées ↺ avec leur chemin complet.
+- Entrée sur un lien ouvre la note enfant ; sur un rétrolien, la note parente à la ligne du lien.
+- Le format du coffre ne change pas : compatible avec la v0.4.1.
+
 ## [0.4.1] — 2026-11-18
 
 - Linux : l'affichage ne reste plus figé en bas de l'écran après un passage en plein écran (Ghostty…). La taille de la fenêtre est revérifiée régulièrement et l'écran est entièrement redessiné une fois la taille stable.
