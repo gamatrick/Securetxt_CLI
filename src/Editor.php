@@ -1024,7 +1024,7 @@ final class EditorView implements View
         }
         $out[] = $this->app->footer([
             ['ed.save', 'Sauver'], ['ed.followLink', 'Lien'], ['ed.close', 'Retour'], ['app.search', 'Chercher'],
-            ['ed.undo', 'Annuler'], ['ed.backlinks', 'Rétroliens'], ['ed.toggleWrap', 'Retour ligne'],
+            ['ed.undo', 'Annuler'], ['ed.backlinks', 'Liens'], ['ed.toggleWrap', 'Retour ligne'],
             ['app.settings', 'Réglages'],
         ]);
         return [$out, $this->cursorPos($w)];

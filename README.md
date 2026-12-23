@@ -1,4 +1,4 @@
-# Securetxt v0.4.1
+# Securetxt v0.4.2
  
 Carnet de notes chiffrées pour le terminal, en PHP pur.
 Aucun serveur, aucune dépendance externe, et une expérience clavier first (la souris est un bonus).
@@ -143,7 +143,7 @@ Si tu déplaces le dossier de Securetxt, relance le script.
 | Alt+Z | retour à la ligne automatique oui / non |
 | Ctrl+S | enregistrer (aussi automatique en sortant) |
 | Ctrl+O | ouvrir le `[[lien]]` sous le curseur (le crée s'il n'existe pas) |
-| Ctrl+B | rétroliens (notes qui pointent vers celle-ci) |
+| Ctrl+B | liens de la note (dans l'ordre) et rétroliens, avec les boucles ↺ |
 | Ctrl+F | recherche dans tout le coffre |
 | Échap | revenir à la note parente, puis à l'arborescence |
  
